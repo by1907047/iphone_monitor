@@ -118,6 +118,7 @@ EN = {
     "仅通过 USB 连接": "USB only",
     "充电上限（与手机设置一致）": "Charge limit (match the iPhone setting)",
     "不限（100%）": "No limit (100%)",
+    "允许手机热点给电脑上网": "Let this PC use the iPhone hotspot",
     "手机声音转到电脑（蓝牙）": "Play iPhone audio on this PC (Bluetooth)",
     "刷新间隔": "Refresh interval",
     "{n} 秒": "{n} s",
@@ -137,6 +138,18 @@ EN = {
         "This PC is using the iPhone hotspot over USB ({ip}), so intranet sites may not open. "
         "Turn off Personal Hotspot on the iPhone.",
     "iPhone 热点接管了电脑网络": "iPhone hotspot took over the network",
+    "手机热点正通过 USB 接管电脑网络，Windows 还可能因此断开 Wi-Fi。\n\n"
+    "要禁用手机的 USB 网卡吗？电量监测不受影响，以后可以在右键菜单里重新允许。\n\n"
+    "Windows 会要求管理员授权一次。":
+        "The iPhone hotspot is taking over this PC's network over USB, and Windows may drop Wi-Fi because of it.\n\n"
+        "Disable the iPhone's USB network adapter? Battery monitoring keeps working, and you can allow it again "
+        "from the right-click menu.\n\nWindows will ask for administrator approval once.",
+    "你允许了用手机热点上网，但手机的 USB 网卡还是禁用的。现在启用吗？\n\nWindows 会要求管理员授权。":
+        "You allowed this PC to use the iPhone hotspot, but the iPhone's USB network adapter is still disabled. "
+        "Enable it now?\n\nWindows will ask for administrator approval.",
+    "没能更改手机的 USB 网卡，网络设置保持原样。":
+        "Couldn't change the iPhone's USB network adapter. Network settings are unchanged.",
+    "手机热点": "iPhone hotspot",
     "iPhone 插电仍掉电": "iPhone draining while plugged in",
     "iPhone 充电慢": "iPhone charging slowly",
     "换一根短而好的线，或用 20 W 以上充电头。": "Try a short, good cable or a 20 W+ charger.",

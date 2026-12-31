@@ -3,8 +3,10 @@
 左键单击托盘图标打开详情，右键菜单可切换图标显示内容、刷新间隔、开机自启。
 """
 
+import base64
 import ctypes
 import ctypes.wintypes
+import io
 import json
 import logging
 import os
@@ -16,6 +18,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 import winreg
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -29,6 +32,7 @@ from monitor import FROZEN, LOG_DIR, DevStats, Monitor, Snapshot
 from insights import CHARGE_LIMITS, ChargeInsight, Insights
 from laptop_battery import LaptopBattery, LaptopStatus
 import battery_report
+import usb_tether
 from bt_audio import BluetoothAudio
 from detail_window import DetailWindow
 from taskbar_strip import TaskbarStrip
@@ -46,6 +50,7 @@ DEFAULT_SETTINGS = {
     "strip_position": "right",  # 文字条优先放的一侧：right=托盘旁，left=任务栏左侧小组件旁
     "strip_laptop": True,  # 没插手机时文字条改显示本机电池（台式机没有电池时照旧收起）
     "bt_audio": False,  # 手机声音通过蓝牙转到电脑播放
+    "allow_tether": False,  # 允许手机热点通过 USB 给电脑上网；不允许时禁用手机的 USB 网卡
     "charge_limit": 100,  # 与 iPhone「设置 → 电池 → 充电」里的上限保持一致；100 表示不限
     "language": "auto",  # auto（跟随 Windows 显示语言）/ zh / en
 }
@@ -184,7 +189,7 @@ REPORT_FIRST_DELAY, REPORT_CHECK_SECONDS = 30, 3600  # Windows 电池报告：�
 DPI_SETTLE_SECONDS = 3
 TETHER_CHECK_SECONDS = 15
 # iPhone 开着个人热点时，USB 网卡会拿到 172.20.10.x 并可能抢走默认路由。
-# 只在外网流量真的走这块网卡时才算「接管」：调高了网卡跃点数的电脑上热点在但不生效，不报警。
+# 只在外网流量真的走这块网卡时才算「接管」，热点开着但没走它不算。
 # 直接调 iphlpapi，每次约 0.2 ms；之前用 PowerShell 每次要 3.5 秒 CPU。
 ROUTE_PROBE = "1.1.1.1"
 MIB_IF_ROW2_SIZE = 1352
@@ -348,6 +353,43 @@ def render_icon(s: Snapshot, mode: str, d: Optional[DevStats] = None) -> Image.I
     return img
 
 
+def menu_check_images(root: tk.Tk, dpi: int) -> tuple[tk.PhotoImage, tk.PhotoImage]:
+    """右键菜单用的（空白, 对号）图片，按当前缩放绘制。"""
+    size, scale = round(16 * dpi / 96), 4
+    big = size * scale
+    blank = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    check = blank.copy()
+    color = tuple(c >> 8 for c in root.winfo_rgb("SystemMenuText")) + (255,)
+    points = [(big * x, big * y) for x, y in ((0.08, 0.52), (0.28, 0.72), (0.66, 0.32))]
+    ImageDraw.Draw(check).line(points, fill=color, width=round(big * 0.10), joint="curve")
+    images = []
+    for img in (blank, check):
+        buf = io.BytesIO()
+        img.resize((size, size), Image.LANCZOS).save(buf, "PNG")
+        images.append(tk.PhotoImage(master=root, data=base64.b64encode(buf.getvalue())))
+    return images[0], images[1]
+
+
+def style_menu(menu: tk.Menu, blank: tk.PhotoImage, check: tk.PhotoImage) -> None:
+    """用自己的图片画勾选标记，子菜单一起处理。
+
+    Tk 自带的标记用系统对号位图，它的大小在换过不同缩放的屏幕后可能还是旧的，比菜单留的位置宽，会压住文字。
+    """
+    # 普通项和子菜单项画的时候不给图片留位置，用空格缩进到和勾选项对齐（图片宽 + Tk 留的 2 像素间隔）
+    space = max(1, tkfont.Font(root=menu, font=menu.cget("font")).measure(" "))
+    indent = " " * round((blank.width() + 2) / space)
+    for i in range(menu.index("end") + 1):
+        kind = menu.type(i)
+        if kind != "separator":
+            menu.entryconfigure(i, hidemargin=True)  # 系统标记那一栏不用了，不收起来左边会空一大块
+        if kind in ("checkbutton", "radiobutton"):
+            menu.entryconfigure(i, image=blank, selectimage=check, compound="left", indicatoron=False)
+        elif kind in ("command", "cascade"):
+            menu.entryconfigure(i, label=indent + menu.entrycget(i, "label"))
+            if kind == "cascade":
+                style_menu(menu.nametowidget(menu.entrycget(i, "menu")), blank, check)
+
+
 # ---------------------------------------------------------------- 主程序
 
 class App:
@@ -397,7 +439,10 @@ class App:
         self.last_ts = -1.0
         self.last_dev: Optional[DevStats] = None
         self.tether_ip: Optional[str] = None
-        self.shown_tether: Optional[str] = None
+        self.shown_tether: Optional[str] = None  # 正在提醒的接管；允许用热点上网时不提醒
+        self.tether_busy = False  # 正在等 UAC 或 pnputil
+        self.tether_asked = False  # 每次运行最多主动问一次
+        self.tether_declined = False  # 问过、选了不禁用：之后被接管时改用通知提醒
         self.stop_event = threading.Event()
         self.last_key: tuple = ()
         self.alerted_low = False
@@ -473,6 +518,8 @@ class App:
                      checked=(lambda v=v: lambda _i: int(self.settings["charge_limit"]) == v)(), radio=True)
                 for v in CHARGE_LIMITS
             ])),
+            item(tr("允许手机热点给电脑上网"), lambda: self.set_allow_tether(not self.settings["allow_tether"]),
+                 checked=lambda _i: bool(self.settings["allow_tether"]), enabled=lambda _i: not self.tether_busy),
             item(tr("手机声音转到电脑（蓝牙）"), lambda: self.set_bt_audio(not self.settings["bt_audio"]),
                  checked=lambda _i: bool(self.settings["bt_audio"])),
             item(tr("重新连接手机声音"), lambda: self.bt.reconnect(),
@@ -569,7 +616,8 @@ class App:
         """文字条/详情窗口的右键菜单：包含原托盘菜单里的全部设置。"""
         menu = tk.Menu(self.root, tearoff=0)
         self.menu_vars = {k: tk.BooleanVar() for k in ("strip_cpu", "strip_laptop", "dev_stats", "usb_only",
-                                                         "topmost", "autostart", "tray_icon", "bt_audio")}
+                                                         "topmost", "autostart", "tray_icon", "bt_audio",
+                                                         "allow_tether")}
         self.menu_interval = tk.DoubleVar()
         v = self.menu_vars
         menu.add_command(label=tr("显示 / 隐藏详情"), command=self.window.toggle)
@@ -584,6 +632,8 @@ class App:
         menu.add_checkbutton(label=tr("CPU / 内存监测"), variable=v["dev_stats"], command=self.toggle_dev)
         menu.add_checkbutton(label=tr("仅通过 USB 连接"), variable=v["usb_only"],
                              command=lambda: self.set_usb_only(v["usb_only"].get()))
+        menu.add_checkbutton(label=tr("允许手机热点给电脑上网"), variable=v["allow_tether"],
+                             command=lambda: self.set_allow_tether(v["allow_tether"].get()))
         interval = tk.Menu(menu, tearoff=0)
         for seconds in (1.0, 2.0, 5.0, 10.0):
             interval.add_radiobutton(label=tr("{n} 秒", n=int(seconds)), value=seconds, variable=self.menu_interval,
@@ -614,6 +664,8 @@ class App:
         menu.add_separator()
         menu.add_command(label=tr("隐藏任务栏文字条（改用托盘图标）"), command=lambda: self.set_taskbar_strip(False))
         menu.add_command(label=tr("退出"), command=self.quit)
+        self.menu_images = menu_check_images(self.root, self.dpi)  # 要留着引用，否则图片会被回收
+        style_menu(menu, *self.menu_images)
         return menu
 
     def show_strip_menu(self, x: int, y: int) -> None:
@@ -664,10 +716,10 @@ class App:
             cpu_pct=d.cpu_pct if d.active else None,
             mem_pct=mem_pct,
             show_stats=bool(self.settings["strip_cpu"]) and bool(self.settings["dev_stats"]),
-            warning=tr("热点接管了电脑网络") if self.tether_ip else "",
+            warning=tr("热点接管了电脑网络") if self.shown_tether else "",
             stats_note=strip_stats_note(d),
         )
-        tip = tooltip(s, d, self.tether_ip, limit=None)
+        tip = tooltip(s, d, self.shown_tether, limit=None)
         if self.laptop_status is not None and self.laptop_status.percent is not None:
             ls = self.laptop_status
             tip += "\n" + f"{tr('本机电池')} · {ls.percent:.0f}% · {laptop_state(ls)}"
@@ -739,14 +791,73 @@ class App:
         """后台线程：定期检查 iPhone 个人热点是否通过 USB 接管了电脑网络。"""
         while not self.stop_event.is_set():
             self.tether_ip = iphone_tethering_ip()
+            try:
+                self.maybe_ask_tether()
+            except Exception:  # noqa: BLE001 - 出错也要继续检测
+                log.exception("处理热点网卡出错")
             self.stop_event.wait(TETHER_CHECK_SECONDS)
 
+    def maybe_ask_tether(self) -> None:
+        """网卡状态和设置不一致时问一次要不要改（要管理员权限，不能悄悄弹 UAC）。在后台线程里调用。"""
+        if self.tether_asked or self.tether_busy:
+            return
+        allow = bool(self.settings["allow_tether"])
+        if allow:  # 没插手机时勾选了允许，插上后网卡还是禁用的
+            if not any(not a.enabled for a in usb_tether.adapters()):
+                return
+            text = tr("你允许了用手机热点上网，但手机的 USB 网卡还是禁用的。现在启用吗？\n\nWindows 会要求管理员授权。")
+        else:
+            if not self.tether_ip:
+                return
+            text = tr("手机热点正通过 USB 接管电脑网络，Windows 还可能因此断开 Wi-Fi。\n\n"
+                      "要禁用手机的 USB 网卡吗？电量监测不受影响，以后可以在右键菜单里重新允许。\n\n"
+                      "Windows 会要求管理员授权一次。")
+        self.tether_asked = True
+        flags = 0x4 | 0x20 | 0x10000 | 0x40000  # YESNO | ICONQUESTION | SETFOREGROUND | TOPMOST
+        if ctypes.windll.user32.MessageBoxW(None, text, "iPhone Monitor", flags) != 6:  # IDYES
+            log.info("用户选择暂不更改手机 USB 网卡")
+            self.tether_declined = True
+            return
+        if bool(self.settings["allow_tether"]) == allow and not self.tether_busy:
+            self.tether_busy = True
+            self.apply_tether(allow)
+            self.tether_declined = bool(self.tether_ip)  # UAC 里点了否，等同于暂不更改
+
+    def set_allow_tether(self, on: bool) -> None:
+        """右键菜单勾选；可能在 pystray 线程里调用。"""
+        if self.tether_busy:
+            return
+        self.settings["allow_tether"] = on
+        save_settings(self.settings)
+        self.tether_asked = False
+        self.tether_busy = True
+        threading.Thread(target=self.apply_tether, args=(on, not on), name="tether-apply", daemon=True).start()
+        self.icon.update_menu()
+
+    def apply_tether(self, on: bool, revert_to: Optional[bool] = None) -> None:
+        """启用 / 禁用手机的 USB 网卡，会等 UAC，在后台线程里跑。没改成就把勾选恢复成 revert_to。"""
+        try:
+            result = usb_tether.set_enabled(on)
+        except Exception:  # noqa: BLE001
+            log.exception("更改手机 USB 网卡出错")
+            result = usb_tether.FAILED
+        log.info("%s手机 USB 网卡：%s", "启用" if on else "禁用", result)
+        if result != usb_tether.OK and revert_to is not None:
+            self.settings["allow_tether"] = revert_to
+            save_settings(self.settings)
+        self.tether_ip = iphone_tethering_ip()
+        self.tether_busy = False
+        self.icon.update_menu()
+        if result == usb_tether.FAILED:
+            self.ui(lambda: self.notify(tr("没能更改手机的 USB 网卡，网络设置保持原样。"), tr("手机热点")))
+
     def check_tethering(self) -> None:
-        ip = self.tether_ip
+        ip = None if self.settings["allow_tether"] else self.tether_ip
         if ip == self.shown_tether:
             return
         if ip:
             log.warning("iPhone 个人热点正在通过 USB 接管电脑网络: %s", ip)
+        if ip and self.tether_declined:
             self.notify(
                 tr("电脑正通过 USB 使用手机热点（{ip}），单位内网可能打不开。关闭 iPhone 的「个人热点」即可。", ip=ip),
                 tr("iPhone 热点接管了电脑网络"),
@@ -918,7 +1029,7 @@ class App:
             self.window.insight = self.insights.feed(s, tether=bool(self.tether_ip),
                                                      cpu_pct=d.cpu_pct if d.active else None)
             self.check_charge_alerts(self.window.insight)
-            self.icon.title = tooltip(s, d, self.tether_ip)
+            self.icon.title = tooltip(s, d, self.shown_tether)
             self.check_alerts(s)
             if self.window.visible:
                 self.window.update(s)

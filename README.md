@@ -17,7 +17,7 @@ A lightweight Windows taskbar tool that shows a USB-connected iPhone's **battery
 - **Battery wear**: a 7-day view in the details window showing how much of the battery was discharged each day, plugged in vs unplugged, measured from the phone's own energy counters (finer than the phone's whole-percent stats), so you can see where your cycle count comes from.
 - **Laptop battery**: the details window has a second page for the PC's own battery (charge/discharge power, voltage, health from design vs full capacity, cycle count, whole-system power, 10-minute power chart, daily wear, monthly health and cycle history imported from the Windows battery report), and warns when the laptop drains while plugged in, e.g. on a charger or dock that is too weak.
 - **Phone audio on your PC**: turns the PC into a Bluetooth speaker for the iPhone (A2DP sink), so phone audio plays through the headphones already plugged into your PC.
-- **Hotspot takeover warning**: warns when the iPhone's Personal Hotspot over USB takes over the PC's network.
+- **Keeps the hotspot off your network**: when the iPhone's Personal Hotspot over USB takes over the PC's network (and Windows drops Wi-Fi), offers to disable the iPhone's USB network adapter. Needs administrator approval once; allow the hotspot again from the right-click menu.
 - **Lightweight**: about 0.1% of one core on the PC with the window closed; monitoring itself costs about 1–2% of one core on the phone.
 
 <p>
