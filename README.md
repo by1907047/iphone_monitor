@@ -47,6 +47,14 @@ Logs, settings and history are stored in `%APPDATA%\iPhoneMonitor`.
 - An iPhone on iOS 17 or later (tested on iPhone 18 Pro / iOS 27.0.1).
 - Developer Mode is only needed for CPU / memory; battery, power and charging insights work without it.
 
+### Uninstall
+
+1. **If you want to use the iPhone's USB hotspot later, re-enable its network adapter first**: with the iPhone plugged in, tick **Let this PC use the iPhone hotspot** in the right-click menu and approve the administrator prompt. Windows remembers the disabled state, so otherwise the adapter stays disabled after the app is gone.
+2. If **Start with Windows** is ticked in the right-click menu, untick it.
+3. Exit the app and delete the unzipped folder. To remove settings and history too, delete `%APPDATA%\iPhoneMonitor`.
+
+Already deleted the app and the hotspot doesn't work? Plug in the iPhone and enable **Apple Mobile Device Ethernet** in Device Manager → Network adapters.
+
 ### Run from source / build
 
 ```bash
